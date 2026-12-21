@@ -212,6 +212,11 @@ class Sfx:
         if self.enabled and name in self.sounds:
             self.sounds[name].play()
 
+    def toggle(self):
+        self.enabled = not self.enabled
+        if not self.enabled:
+            pygame.mixer.stop()
+
 
 # ---------------------------------------------------------------- small effect objects
 class Particle:
@@ -678,6 +683,28 @@ UPGRADES = [
     ("Blink Boots", "Dash cooldown -25%", PINK, up_dash, lambda p: p.dash_cool > 0.35),
 ]
 
+ADMIN_POWERS = [
+    ("God Mode", "Toggle damage immunity", MAGENTA),
+    ("Full Refill", "Restore HP and ammo to full", GREEN),
+    ("Super Ready", "Fully charge your super", CYAN),
+    ("Rapid Fire", "Fire rapidly for 30 seconds", ORANGE),
+    ("Shield", "Block hits for 30 seconds", BLUE),
+    ("Speed Boost", "Move faster for 30 seconds", LIME),
+    ("Double Damage", "Permanently double bullet damage", RED),
+    ("Triple Barrel", "Add 3 shots per burst (max 12)", YELLOW),
+]
+
+OWNER_POWERS = [
+    ("Infinite Ammo", "Never run out of ammo", CYAN),
+    ("Overlord Build", "Max out your combat stats", MAGENTA),
+    ("Arena Wipe", "Clear every enemy and hostile shot", RED),
+    ("Millionaire", "Add 1,000,000 to your score", GOLD),
+    ("Ten Upgrade Picks", "Get 10 level-up choices", GREEN),
+    ("Boss Rush", "Jump straight to the next boss wave", PURPLE),
+    ("All Buffs", "Rapid fire, shield, and speed for 2 minutes", ORANGE),
+    ("Max Combo", "Set your combo to 99", YELLOW),
+]
+
 
 # ---------------------------------------------------------------- the game
 class Game:
@@ -744,6 +771,12 @@ class Game:
         self.mouse_world = V()
         self.banner_text, self.banner_col, self.banner_t, self.banner_max = "", WHITE, 0.0, 1.0
         self.show_banner("GET READY", CYAN, 2.0)
+        self.admin_open = False
+        self.admin_godmode = False
+        self.admin_notice = ""
+        self.admin_notice_t = 0.0
+        self.owner_open = False
+        self.owner_infinite_ammo = False
 
     def build_arena(self):
         self.walls, self.bushes = [], []
@@ -910,12 +943,59 @@ class Game:
     def to_menu(self):
         self.state = "menu"
 
+    def mute_button_rect(self):
+        return pygame.Rect(348, HEIGHT - 52, 130, 38)
+
+    def toggle_mute(self):
+        self.sfx.toggle()
+
+    def draw_mute_button(self, mouse):
+        rect = self.mute_button_rect()
+        hover = rect.collidepoint(mouse)
+        muted = not self.sfx.enabled
+        base = (55, 35, 48) if muted else (20, 42, 58)
+        border = RED if muted else CYAN
+        if hover:
+            base = lighten(base, 18)
+        pygame.draw.rect(screen, base, rect, border_radius=9)
+        pygame.draw.rect(screen, border, rect, 2 if not hover else 3, border_radius=9)
+        label = "UNMUTE" if muted else "MUTE"
+        blit_text(screen, label, F_SMALL, border, rect.center, "center")
+
     # -- input -------------------------------------------------------------
     def handle_event(self, ev):
         if ev.type == pygame.KEYDOWN:
             k = ev.key
+            mods = getattr(ev, "mod", 0) | pygame.key.get_mods()
+            owner_shortcut = (
+                k == pygame.K_o
+                and mods & pygame.KMOD_CTRL
+                and mods & pygame.KMOD_SHIFT
+            )
+            admin_shortcut = (
+                k == pygame.K_a
+                and mods & pygame.KMOD_CTRL
+                and mods & pygame.KMOD_SHIFT
+            )
+            if self.owner_open:
+                if owner_shortcut or k == pygame.K_ESCAPE:
+                    self.owner_open = False
+                elif pygame.K_1 <= k <= pygame.K_8:
+                    self.apply_owner_powerup(k - pygame.K_1)
+                return None
+            if admin_shortcut and self.state in ("playing", "paused", "levelup"):
+                self.admin_open = not self.admin_open
+                return None
+            if self.admin_open:
+                if owner_shortcut:
+                    self.owner_open = True
+                elif k == pygame.K_ESCAPE:
+                    self.admin_open = False
+                elif pygame.K_1 <= k <= pygame.K_8:
+                    self.apply_admin_powerup(k - pygame.K_1)
+                return None
             if k == pygame.K_m:
-                self.sfx.enabled = not self.sfx.enabled
+                self.toggle_mute()
             if self.state == "menu":
                 if k in (pygame.K_RETURN, pygame.K_SPACE):
                     self.start()
@@ -944,6 +1024,23 @@ class Game:
                 elif k == pygame.K_ESCAPE:
                     self.to_menu()
         elif ev.type == pygame.MOUSEBUTTONDOWN:
+            if ev.button == 1 and self.mute_button_rect().collidepoint(ev.pos):
+                self.toggle_mute()
+                return None
+            if self.owner_open:
+                if ev.button == 1:
+                    for i, rect in enumerate(self.owner_button_rects()):
+                        if rect.collidepoint(ev.pos):
+                            self.apply_owner_powerup(i)
+                            break
+                return None
+            if self.admin_open:
+                if ev.button == 1:
+                    for i, rect in enumerate(self.admin_button_rects()):
+                        if rect.collidepoint(ev.pos):
+                            self.apply_admin_powerup(i)
+                            break
+                return None
             if self.state == "menu" and ev.button == 1:
                 self.start()
             elif self.state == "playing" and ev.button == 3:
@@ -963,7 +1060,7 @@ class Game:
     def player_fire(self, rapid):
         p = self.player
         p.fire_cd = p.fire_rate * (0.45 if rapid else 1.0)
-        if not rapid:
+        if not rapid and not self.owner_infinite_ammo:
             p.ammo -= 1
         base = math.atan2(p.aim.y, p.aim.x)
         n = p.shots
@@ -1077,7 +1174,7 @@ class Game:
 
     def hurt_player(self, dmg, src):
         p = self.player
-        if not p.alive or p.invuln > 0 or p.dash_t > 0:
+        if self.admin_godmode or not p.alive or p.invuln > 0 or p.dash_t > 0:
             return
         if p.buffs["shield"] > 0:
             p.invuln = 0.3
@@ -1219,6 +1316,9 @@ class Game:
 
     # -- main update -----------------------------------------------------------
     def update(self, dt, move, mouse_screen, firing):
+        if self.admin_open:
+            self.admin_notice_t = max(0.0, self.admin_notice_t - dt)
+            return
         self.t += dt
         if self.state == "gameover":
             self.over_t += dt
@@ -1340,7 +1440,9 @@ class Game:
         self.collide_walls(p.pos, p.r)
         p.aim = safe_norm(self.mouse_world - p.pos)
 
-        if p.ammo < p.max_ammo:
+        if self.owner_infinite_ammo:
+            p.ammo = float(p.max_ammo)
+        elif p.ammo < p.max_ammo:
             p.ammo = min(float(p.max_ammo), p.ammo + dt / p.reload_time)
         p.fire_cd -= dt
         p.dash_cd -= dt
@@ -1356,7 +1458,7 @@ class Game:
 
         rapid = p.buffs["rapid"] > 0
         if firing and p.fire_cd <= 0:
-            if rapid or p.ammo >= 1:
+            if rapid or self.owner_infinite_ammo or p.ammo >= 1:
                 self.player_fire(rapid)
             else:
                 p.fire_cd = 0.25
@@ -1395,6 +1497,11 @@ class Game:
                 self.draw_levelup(mouse_screen)
             elif self.state == "gameover":
                 self.draw_gameover()
+        if self.admin_open:
+            self.draw_admin_panel(mouse_screen)
+            if self.owner_open:
+                self.draw_owner_panel(mouse_screen)
+        self.draw_mute_button(mouse_screen)
         self.draw_cursor(mouse_screen)
 
     def draw_world(self):
@@ -1651,6 +1758,186 @@ class Game:
             for line in wrap_text(desc, F_SMALL, rr.w - 36):
                 blit_text(screen, line, F_SMALL, (200, 210, 235), (rr.centerx, yy), "midtop")
                 yy += 24
+
+    def admin_button_rects(self):
+        panel_x = (WIDTH - 800) // 2
+        panel_y = (HEIGHT - 600) // 2
+        button_w, button_h = 365, 88
+        gap_x, gap_y = 18, 12
+        start_x, start_y = panel_x + 26, panel_y + 115
+        return [
+            pygame.Rect(
+                start_x + (i % 2) * (button_w + gap_x),
+                start_y + (i // 2) * (button_h + gap_y),
+                button_w,
+                button_h,
+            )
+            for i in range(len(ADMIN_POWERS))
+        ]
+
+    def owner_button_rects(self):
+        return self.admin_button_rects()
+
+    def apply_admin_powerup(self, index):
+        p = self.player
+        if index == 0:
+            self.admin_godmode = not self.admin_godmode
+            status = "ON" if self.admin_godmode else "OFF"
+            self.admin_notice = f"GOD MODE {status}"
+        elif index == 1:
+            p.hp = p.max_hp
+            p.hp_ghost = p.max_hp
+            p.ammo = float(p.max_ammo)
+            self.admin_notice = "HP AND AMMO RESTORED"
+        elif index == 2:
+            p.super_charge = 100.0
+            self.admin_notice = "SUPER FULLY CHARGED"
+        elif index == 3:
+            p.buffs["rapid"] = 30.0
+            self.admin_notice = "RAPID FIRE: 30 SECONDS"
+        elif index == 4:
+            p.buffs["shield"] = 30.0
+            self.admin_notice = "SHIELD: 30 SECONDS"
+        elif index == 5:
+            p.buffs["speed"] = 30.0
+            self.admin_notice = "SPEED BOOST: 30 SECONDS"
+        elif index == 6:
+            p.damage *= 2
+            self.admin_notice = "BULLET DAMAGE DOUBLED"
+        elif index == 7:
+            p.shots = min(12, p.shots + 3)
+            p.spread = max(0.06, p.spread * 0.9)
+            self.admin_notice = "TRIPLE BARREL ADDED"
+        else:
+            return
+        self.admin_notice_t = 2.5
+
+    def apply_owner_powerup(self, index):
+        if not 0 <= index < len(OWNER_POWERS):
+            return
+        p = self.player
+        if index == 0:
+            self.owner_infinite_ammo = not self.owner_infinite_ammo
+            status = "ON" if self.owner_infinite_ammo else "OFF"
+            self.admin_notice = f"INFINITE AMMO {status}"
+        elif index == 1:
+            p.max_hp = max(p.max_hp, 1000)
+            p.hp = p.hp_ghost = p.max_hp
+            p.speed = max(p.speed, 600)
+            p.damage = max(p.damage, 500)
+            p.shots = 12
+            p.spread = 0.06
+            p.pierce = max(p.pierce, 12)
+            p.bullet_speed = max(p.bullet_speed, 1800)
+            p.bullet_life = max(p.bullet_life, 2.0)
+            p.max_ammo = max(p.max_ammo, 99)
+            p.ammo = float(p.max_ammo)
+            p.reload_time = min(p.reload_time, 0.05)
+            p.fire_rate = min(p.fire_rate, 0.04)
+            p.crit = 1.0
+            p.regen = max(p.regen, 100)
+            p.lifesteal = max(p.lifesteal, 100)
+            p.super_gain = max(p.super_gain, 10)
+            p.dash_cool = min(p.dash_cool, 0.1)
+            p.super_charge = 100.0
+            self.admin_notice = "OVERLORD BUILD ACTIVATED"
+        elif index == 2:
+            for enemy in list(self.enemies):
+                if not enemy.dead:
+                    self.damage_enemy(enemy, enemy.hp)
+            self.enemies.clear()
+            self.markers.clear()
+            self.to_spawn.clear()
+            self.ebullets.clear()
+            self.boss = None
+            self.admin_notice = "ARENA WIPED"
+        elif index == 3:
+            self.score += 1_000_000
+            self.admin_notice = "+1,000,000 SCORE"
+        elif index == 4:
+            p.level += 10
+            self.pending_levels += 10
+            if self.state == "playing" and p.alive:
+                self.open_levelup()
+            self.admin_notice = "10 UPGRADE PICKS ADDED"
+        elif index == 5:
+            self.to_spawn.clear()
+            self.markers.clear()
+            self.enemies.clear()
+            self.ebullets.clear()
+            self.boss = None
+            self.intermission = 0.0
+            self.wave = (self.wave // 5 + 1) * 5 - 1
+            self.start_wave()
+            self.admin_notice = f"BOSS WAVE {self.wave} INCOMING"
+        elif index == 6:
+            for buff in p.buffs:
+                p.buffs[buff] = 120.0
+            p.super_charge = 100.0
+            p.ammo = float(p.max_ammo)
+            self.admin_notice = "ALL BUFFS ACTIVE FOR 2 MINUTES"
+        else:
+            self.combo = 99
+            self.best_combo = max(self.best_combo, self.combo)
+            self.combo_t = 10.0
+            self.admin_notice = "MAX COMBO ACTIVATED"
+        self.admin_notice_t = 3.0
+
+    def draw_admin_panel(self, mouse):
+        screen.blit(self.dim, (0, 0))
+        panel = pygame.Rect((WIDTH - 800) // 2, (HEIGHT - 600) // 2, 800, 600)
+        pygame.draw.rect(screen, (12, 16, 36), panel, border_radius=18)
+        pygame.draw.rect(screen, CYAN, panel, 3, border_radius=18)
+        blit_text(screen, "ADMIN PANEL", F_BIG, CYAN, (WIDTH / 2, panel.y + 38), "center")
+        blit_text(screen, "CTRL + SHIFT + A or ESC to close  |  Press 1-8 or click a powerup",
+                  F_TINY, WHITE, (WIDTH / 2, panel.y + 82), "center")
+
+        for i, (rect, power) in enumerate(zip(self.admin_button_rects(), ADMIN_POWERS)):
+            name, desc, color = power
+            hover = rect.collidepoint(mouse)
+            card = rect.move(0, -3) if hover else rect
+            pygame.draw.rect(screen, (24, 28, 54), card, border_radius=10)
+            pygame.draw.rect(screen, color, card, 3 if hover else 2, border_radius=10)
+            if i == 0:
+                name = f"God Mode: {'ON' if self.admin_godmode else 'OFF'}"
+            blit_text(screen, f"{i + 1}. {name}", F_SMALL, color, (card.x + 14, card.y + 12))
+            blit_text(screen, desc, F_TINY, WHITE, (card.x + 14, card.y + 48))
+
+        if self.admin_notice_t > 0:
+            blit_text(screen, self.admin_notice, F_SMALL, GOLD,
+                      (WIDTH / 2, panel.bottom - 34), "center")
+
+    def draw_owner_panel(self, mouse):
+        screen.blit(self.dim, (0, 0))
+        panel = pygame.Rect((WIDTH - 800) // 2, (HEIGHT - 600) // 2, 800, 600)
+        pygame.draw.rect(screen, (20, 12, 38), panel, border_radius=18)
+        pygame.draw.rect(screen, GOLD, panel, 3, border_radius=18)
+        blit_text(screen, "SECRET OWNER PANEL", F_BIG, GOLD,
+                  (WIDTH / 2, panel.y + 38), "center")
+        blit_text(
+            screen,
+            "CTRL + SHIFT + O or ESC to return to Admin Panel  |  Press 1-8 or click",
+            F_TINY,
+            WHITE,
+            (WIDTH / 2, panel.y + 82),
+            "center",
+        )
+
+        for i, (rect, power) in enumerate(zip(self.owner_button_rects(), OWNER_POWERS)):
+            name, desc, color = power
+            hover = rect.collidepoint(mouse)
+            card = rect.move(0, -3) if hover else rect
+            pygame.draw.rect(screen, (32, 24, 54), card, border_radius=10)
+            pygame.draw.rect(screen, color, card, 3 if hover else 2, border_radius=10)
+            if i == 0:
+                name = f"Infinite Ammo: {'ON' if self.owner_infinite_ammo else 'OFF'}"
+            blit_text(screen, f"{i + 1}. {name}", F_SMALL, color,
+                      (card.x + 14, card.y + 12))
+            blit_text(screen, desc, F_TINY, WHITE, (card.x + 14, card.y + 48))
+
+        if self.admin_notice_t > 0:
+            blit_text(screen, self.admin_notice, F_SMALL, GOLD,
+                      (WIDTH / 2, panel.bottom - 34), "center")
 
     def draw_gameover(self):
         screen.blit(self.dim, (0, 0))
