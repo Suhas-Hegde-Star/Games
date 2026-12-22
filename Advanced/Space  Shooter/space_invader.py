@@ -1733,11 +1733,11 @@ class Game:
         return [pygame.Rect(x0 + i * (w + gap), 270, w, h) for i in range(2)]
 
     def admin_rects(self):
-        w, h, gap = 280, 48, 8
+        w, h, gap_x, gap_y = 278, 108, 14, 12
+        x0, y0 = (WIDTH - (w * 3 + gap_x * 2)) // 2, 166
         return [
-            pygame.Rect(WIDTH / 2 - w - 10 if i < 5 else WIDTH / 2 + 10,
-                        180 + (i if i < 5 else i - 5) * (h + gap),
-                        w, h)
+            pygame.Rect(x0 + (i % 3) * (w + gap_x),
+                        y0 + (i // 3) * (h + gap_y), w, h)
             for i in range(len(self.admin_options()))
         ]
 
@@ -1751,29 +1751,60 @@ class Game:
 
     def draw_admin(self):
         overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
-        overlay.fill((2, 2, 10, 215))
+        overlay.fill((2, 4, 14, 224))
         screen.blit(overlay, (0, 0))
-        pygame.draw.rect(screen, (12, 14, 34), (WIDTH / 2 - 320, 118, 640, 500), border_radius=18)
-        pygame.draw.rect(screen, MAGENTA, (WIDTH / 2 - 320, 118, 640, 500), 3, border_radius=18)
-        blit_text(screen, "SECRET ADMIN", F_BIG, MAGENTA, (WIDTH / 2, 142), "midtop")
-        blit_text(screen, "Ctrl+Shift+A / F10 / Konami: Admin   |   Ctrl+Shift+O: Owner",
-                  F_TINY, GREY, (WIDTH / 2, 195), "center")
+        panel = pygame.Rect(26, 28, WIDTH - 52, HEIGHT - 56)
+        pygame.draw.rect(screen, (8, 12, 30), panel, border_radius=22)
+        pygame.draw.rect(screen, (38, 58, 91), panel, 1, border_radius=22)
+        pygame.draw.line(screen, CYAN, (panel.x + 26, panel.y + 5),
+                         (panel.right - 26, panel.y + 5), 3)
+
+        blit_text(screen, "COMMAND DECK", F_BIG, WHITE, (WIDTH / 2, 48), "midtop")
+        blit_text(screen, "STARFALL  /  ADMINISTRATION", F_TINY, CYAN,
+                  (WIDTH / 2, 101), "midtop")
+        blit_text(screen, "CTRL + SHIFT + A  close",
+                  F_TINY, GREY, (panel.right - 24, panel.y + 20), "topright")
 
         mouse = pygame.mouse.get_pos()
-        for i, (r, (title, desc)) in enumerate(zip(self.admin_rects(), self.admin_options())):
+        accents = (RED, CYAN, GREEN, ORANGE, GOLD, (90, 150, 255), PURPLE, MAGENTA, GREY)
+        for i, (r, (title, desc), accent) in enumerate(
+                zip(self.admin_rects(), self.admin_options(), accents)):
             if r.collidepoint(mouse):
                 self.admin_sel = i
             selected = i == self.admin_sel
-            col = GOLD if selected else CYAN
-            pygame.draw.rect(screen, (20, 22, 48), r, border_radius=8)
-            pygame.draw.rect(screen, col, r, 3 if selected else 1, border_radius=8)
-            blit_text(screen, title, F_SMALL, col, (r.x + 14, r.y + 7), shadow=False)
-            blit_text(screen, desc, F_TINY, WHITE, (r.x + 14, r.y + 28), shadow=False)
+            fill = (19, 28, 51) if selected else (13, 20, 39)
+            pygame.draw.rect(screen, fill, r, border_radius=13)
+            pygame.draw.rect(screen, accent if selected else (38, 52, 78), r,
+                             2 if selected else 1, border_radius=13)
+            pygame.draw.rect(screen, accent, (r.x + 1, r.y + 14, 3, r.h - 28),
+                             border_radius=2)
+            pygame.draw.circle(screen, (30, 40, 65), (r.x + 31, r.centery), 16)
+            pygame.draw.circle(screen, accent if selected else (80, 97, 126),
+                               (r.x + 31, r.centery), 16, 1)
+            blit_text(screen, f"{i + 1:02d}", F_TINY,
+                      accent if selected else GREY, (r.x + 31, r.centery), "center")
+            label = "GOD MODE: ON" if title == "God mode" and self.god else title
+            blit_text(screen, label, F_SMALL, WHITE if selected else (205, 215, 232),
+                      (r.x + 58, r.y + 25), shadow=False)
+            blit_text(screen, desc, F_TINY, GREY, (r.x + 58, r.y + 57), shadow=False)
 
-        status = f"God {'ON' if self.god else 'OFF'}   Weapon {self.player.weapon}   Lives {self.player.lives}"
-        blit_text(screen, status, F_SMALL, GREEN, (WIDTH / 2, 590), "midtop")
-        blit_text(screen, "W/S or arrows select      Enter apply      Esc close", F_TINY, GREY,
-                  (WIDTH / 2, 630), "center")
+        status_rect = pygame.Rect(panel.x + 24, 540, panel.w - 48, 54)
+        pygame.draw.rect(screen, (12, 19, 36), status_rect, border_radius=11)
+        pygame.draw.rect(screen, (38, 58, 91), status_rect, 1, border_radius=11)
+        status = (
+            ("GOD", "ACTIVE" if self.god else "OFF", RED if self.god else GREY),
+            ("WEAPON", f"{self.player.weapon} / 5", ORANGE),
+            ("LIVES", str(self.player.lives), GREEN),
+            ("BOMBS", str(self.player.bombs), CYAN),
+        )
+        slot_w = status_rect.w // len(status)
+        for i, (label, value, color) in enumerate(status):
+            cx = status_rect.x + slot_w * i + slot_w // 2
+            blit_text(screen, label, F_TINY, GREY, (cx, status_rect.y + 8), "midtop")
+            blit_text(screen, value, F_SMALL, color, (cx, status_rect.y + 27), "midtop")
+
+        blit_text(screen, "W / S  select     ENTER  activate     CLICK  choose     ESC  close",
+                  F_TINY, (155, 174, 205), (WIDTH / 2, 624), "center")
 
     def draw_owner(self):
         overlay = pygame.Surface((WIDTH, HEIGHT), pygame.SRCALPHA)
