@@ -831,6 +831,8 @@ class Game:
     # -- setup -----------------------------------------------------------------
     def reset(self, mode):
         self.mode = mode
+        self.god = False
+        self.owner_overdrive = False
         self.player = Player()
         self.enemies, self.shots, self.ebullets = [], [], []
         self.particles, self.texts, self.rings = [], [], []
@@ -1140,13 +1142,13 @@ class Game:
                 self.score += 1000
                 label = "MAX POWER +1,000"
         elif kind == "S":
-            p.shield = 12.0
+            p.shield = max(p.shield, 12.0)
         elif kind == "B":
-            p.bombs = min(5, p.bombs + 1)
+            p.bombs = max(p.bombs, min(5, p.bombs + 1))
         elif kind == "R":
-            p.rapid = 8.0
+            p.rapid = max(p.rapid, 8.0)
         elif kind == "1UP":
-            p.lives = min(9, p.lives + 1)
+            p.lives = max(p.lives, min(9, p.lives + 1))
             self.sfx.play("oneup")
         self.texts.append(FloatText(p.pos + V(0, -40), label, col, F_MED, 1.2))
         self.rings.append(Ring(p.pos, 70, col, 0.35, 4))
@@ -1348,12 +1350,13 @@ class Game:
             for enemy in self.enemies:
                 enemy.dead = True
             if self.boss is not None:
-                self.boss.hp = 0
+                self.damage_boss(self.boss.hp)
         elif name == "Spawn boss":
             self.enemies = []
             self.ebullets = []
             self.lasers = []
             self.ufo = None
+            self.intermission = 0.0
             self.boss = Boss(max(1, (self.wave // 5) + 1))
             self.show_banner("ADMIN BOSS SPAWN", MAGENTA, 2.0)
         elif name == "Close panel":
@@ -1687,7 +1690,7 @@ class Game:
         x = WIDTH - 20
         for i in range(min(p.lives, 9)):
             screen.blit(self.sprites.player_icon, (x - 26 * (i + 1), 12))
-        for i in range(p.bombs):
+        for i in range(min(p.bombs, 9)):
             cx = x - 14 - 26 * i
             pygame.draw.circle(screen, (40, 10, 20), (cx, 54), 10)
             pygame.draw.circle(screen, RED, (cx, 54), 10, 2)
